@@ -61,6 +61,10 @@ struct InterpreterInfo {
   // Definitions successfully emitted before GetVariableOffset's first lookup.
   // Clear on undo so a removed JIT definition can be materialized again.
   llvm::DenseSet<const clang::VarDecl*> MaterializedODRVariables;
+  // The placement operator new the wrappers use, chosen by
+  // DeclarePlacementNew when the first wrapper is made.
+  enum class PlacementNew : uint8_t { Unknown, Standard, Tagged };
+  PlacementNew Placement = PlacementNew::Unknown;
 
   InterpreterInfo(compat::Interpreter* I, bool Owned,
                   std::vector<std::string> ArgvStrs = {})
@@ -70,7 +74,8 @@ struct InterpreterInfo {
       : Interpreter(Other.Interpreter), isOwned(Other.isOwned),
         ArgvStorage(std::move(Other.ArgvStorage)),
         OdrUseCounter(Other.OdrUseCounter),
-        MaterializedODRVariables(std::move(Other.MaterializedODRVariables)) {
+        MaterializedODRVariables(std::move(Other.MaterializedODRVariables)),
+        Placement(Other.Placement) {
     Other.Interpreter = nullptr;
     Other.isOwned = false;
   }
@@ -83,6 +88,7 @@ struct InterpreterInfo {
       ArgvStorage = std::move(Other.ArgvStorage);
       OdrUseCounter = Other.OdrUseCounter;
       MaterializedODRVariables = std::move(Other.MaterializedODRVariables);
+      Placement = Other.Placement;
       Other.Interpreter = nullptr;
       Other.isOwned = false;
     }

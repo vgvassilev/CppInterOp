@@ -72,6 +72,8 @@
 #include "clang/Basic/Version.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Interpreter/Interpreter.h"
+#include "clang/Lex/HeaderSearch.h"
+#include "clang/Lex/Preprocessor.h"
 #include "clang/Sema/Lookup.h"
 #include "clang/Sema/Overload.h"
 #include "clang/Sema/Ownership.h"
@@ -4810,8 +4812,34 @@ void make_narg_call(const FunctionDecl* FD, const std::string& return_type,
   callbuf << ")";
 }
 
-void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
-                                const std::string& class_name,
+/// The extra placement argument that selects CppInterOp's own operator new;
+/// empty when the wrappers use the one from <new>.
+static const char* PlacementTag(compat::Interpreter& I) {
+  return getInterpInfo(&I).Placement == InterpreterInfo::PlacementNew::Tagged
+             ? ", __internal_CppInterOp::PlacementTag()"
+             : "";
+}
+
+/// Whether array new with a non-standard placement operator may put a cookie
+/// before the elements of \p RD. Clang adds one if the elements must be
+/// destroyed or the class declares an operator delete[]
+/// (https://itanium-cxx-abi.github.io/cxx-abi/abi.html#array-cookies).
+static bool MayHaveArrayCookie(const CXXRecordDecl* RD) {
+  ASTContext& C = RD->getASTContext();
+  if (compat::GetTypeFromDecl(RD).isDestructedType())
+    return true;
+  DeclarationName ArrayDelete =
+      C.DeclarationNames.getCXXOperatorName(OO_Array_Delete);
+  bool Found = !RD->lookup(ArrayDelete).empty();
+  RD->forallBases([&](const CXXRecordDecl* Base) {
+    Found |= !Base->lookup(ArrayDelete).empty();
+    return !Found;
+  });
+  return Found;
+}
+
+void make_narg_ctor_with_return(compat::Interpreter& I, const FunctionDecl* FD,
+                                const unsigned N, const std::string& class_name,
                                 std::ostringstream& buf, int indent_level) {
   // Make a code string that follows this pattern:
   //
@@ -4832,6 +4860,13 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
     //
     indent(callbuf, indent_level);
     const auto* CD = dyn_cast<CXXConstructorDecl>(FD);
+    const char* Tag = PlacementTag(I);
+    // With CppInterOp's own operator, array new may put a cookie before the
+    // elements, moving them off the arena: construct them one by one instead.
+    // Only where a cookie is possible, since the loop does not destroy the
+    // elements already built if a later one throws.
+    const bool OneByOne = *Tag && CD->isDefaultConstructor() &&
+                          MayHaveArrayCookie(CD->getParent());
 
     // Activate this block only if array new is possible
     // if (nary) {
@@ -4839,14 +4874,43 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
     //    : new ClassName[nary];
     //   }
     // else {
-    if (CD->isDefaultConstructor()) {
+    if (OneByOne) {
+      // if (nary > 1) {
+      //   if (is_arena)
+      //     for (__SIZE_TYPE__ __i = 0; __i < nary; ++__i)
+      //       ::new ((void*)(*(ClassName**)ret + __i), Tag) ClassName;
+      //   else
+      //     (*(ClassName**)ret) = new ClassName[nary];
+      // }
+      // else {
+      callbuf << "if (nary > 1) {\n";
+      indent(callbuf, indent_level + 1);
+      callbuf << "if (is_arena)\n";
+      indent(callbuf, indent_level + 2);
+      callbuf << "for (__SIZE_TYPE__ __i = 0; __i < nary; ++__i)\n";
+      indent(callbuf, indent_level + 3);
+      // Ignore the arguments and default-initialize, as array new does.
+      callbuf << "::new ((void*)(*(" << class_name << "**)ret + __i)" << Tag
+              << ") " << class_name << ";\n";
+      indent(callbuf, indent_level + 1);
+      callbuf << "else\n";
+      indent(callbuf, indent_level + 2);
+      callbuf << "(*(" << class_name << "**)ret) = new ";
+      make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
+                     true);
+      callbuf << ";\n";
+      indent(callbuf, indent_level);
+      callbuf << "}\n";
+      callbuf << "else {\n";
+    } else if (CD->isDefaultConstructor()) {
       callbuf << "if (nary > 1) {\n";
       indent(callbuf, indent_level);
       callbuf << "(*(" << class_name << "**)ret) = ";
       // Use ::new to construct in the arena: a class-scope operator new
       // (e.g. a custom allocator with no matching placement form) would
       // otherwise hide the global placement operator new.
-      callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
+      callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret" << Tag
+              << ") ";
       make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level,
                      true);
 
@@ -4871,7 +4935,8 @@ void make_narg_ctor_with_return(const FunctionDecl* FD, const unsigned N,
     indent(callbuf, indent_level);
     callbuf << "(*(" << class_name << "**)ret) = ";
     // ::new for the same reason as in the array branch above.
-    callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret) ";
+    callbuf << "(is_arena) ? ::new (*(" << class_name << "**)ret" << Tag
+            << ") ";
     make_narg_ctor(FD, N, typedefbuf, callbuf, class_name, indent_level);
 
     callbuf << ": new ";
@@ -4973,7 +5038,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
         return;
       }
     }
-    make_narg_ctor_with_return(FD, N, class_name, buf, indent_level);
+    make_narg_ctor_with_return(I, FD, N, class_name, buf, indent_level);
     return;
   }
   QualType QT = getWrapperSpellableType(FD->getReturnType());
@@ -5011,7 +5076,7 @@ void make_narg_call_with_return(compat::Interpreter& I, const FunctionDecl* FD,
       indent(callbuf, indent_level);
       // ::new so that a class-scope operator new cannot hide the global
       // placement form used to construct the return value in `ret`.
-      callbuf << "::new (ret) ";
+      callbuf << "::new (ret" << PlacementTag(I) << ") ";
       //
       //  Write the TyRef part of the placement new.
       //
@@ -5505,6 +5570,48 @@ int get_wrapper_code(compat::Interpreter& I, const FunctionDecl* FD,
   return 1;
 }
 
+/// Make a placement operator new visible to the wrappers, once per
+/// interpreter: the one from <new> if there is a standard library, otherwise
+/// CppInterOp's own, selected by a tag argument.
+static void DeclarePlacementNew(compat::Interpreter& I) {
+  InterpreterInfo& II = getInterpInfo(&I);
+  if (II.Placement != InterpreterInfo::PlacementNew::Unknown)
+    return;
+  II.Placement = InterpreterInfo::PlacementNew::Standard;
+  // Cling includes <new> itself, and C or ObjC have no placement new.
+#ifndef CPPINTEROP_USE_CLING
+  if (!I.getCI()->getLangOpts().CPlusPlus)
+    return;
+  // Look the header up as __has_include does, without parsing anything.
+  clang::Preprocessor& PP = I.getCI()->getPreprocessor();
+  clang::ConstSearchDirIterator CurDir = nullptr;
+  bool HasNew =
+      PP.LookupFile(clang::SourceLocation(), "new", /*isAngled=*/true,
+                    /*FromDir=*/nullptr, /*FromFile=*/nullptr, &CurDir,
+                    /*SearchPath=*/nullptr, /*RelativePath=*/nullptr,
+                    /*SuggestedModule=*/nullptr, /*IsMapped=*/nullptr,
+                    /*IsFrameworkFound=*/nullptr)
+          .has_value();
+  // A <new> that is found may still not compile, e.g. one of another standard
+  // library; fall back to CppInterOp's own then.
+  if (HasNew && I.declare("#include <new>") == compat::Interpreter::kSuccess)
+    return;
+  // always_inline leaves no symbol for the JIT to look up.
+  if (I.declare(R"(
+namespace __internal_CppInterOp { struct PlacementTag {}; }
+__attribute__((always_inline)) inline void*
+operator new(__SIZE_TYPE__, void* p, __internal_CppInterOp::PlacementTag) noexcept {
+  return p;
+}
+__attribute__((always_inline)) inline void*
+operator new[](__SIZE_TYPE__, void* p, __internal_CppInterOp::PlacementTag) noexcept {
+  return p;
+}
+)") == compat::Interpreter::kSuccess)
+    II.Placement = InterpreterInfo::PlacementNew::Tagged;
+#endif
+}
+
 JitCall::GenericCall make_wrapper(compat::Interpreter& I,
                                   const FunctionDecl* FD,
                                   bool relaxAccessControl = false) {
@@ -5517,6 +5624,7 @@ JitCall::GenericCall make_wrapper(compat::Interpreter& I,
   std::string wrapper_name;
   std::string wrapper_code;
 
+  DeclarePlacementNew(I);
   if (get_wrapper_code(I, FD, wrapper_name, wrapper_code) == 0)
     return 0;
 

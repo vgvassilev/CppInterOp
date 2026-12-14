@@ -179,7 +179,7 @@ TYPED_TEST(CppInterOpTest, CAPI_Construct) {
 #endif
   if (TypeParam::isOutOfProcess)
     GTEST_SKIP() << "Test fails for OOP JIT builds";
-  std::vector<const char*> args = {"-include", "new"};
+  std::vector<const char*> args = {};
   TestFixture::CreateInterpreter(args);
   Cpp::Declare("struct CAPIObj { int x = 7; };");
 
