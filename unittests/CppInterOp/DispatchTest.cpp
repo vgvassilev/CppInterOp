@@ -39,6 +39,18 @@ TEST(DispatchTest, DlGetProcAddress_Unimplemented) {
   EXPECT_EQ(ptr, nullptr);
 }
 
+// A library with another version of the dispatch table is refused, instead
+// of being called with the wrong signatures.
+TEST(DispatchTest, RefusesOtherABIVersion) {
+  Cpp::UnloadDispatchAPI();
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(Cpp::LoadDispatchAPI(DISPATCH_FAKE_LIB));
+  const std::string Err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(Err.find("dispatch ABI version 99"), std::string::npos) << Err;
+  Cpp::UnloadDispatchAPI();
+  EXPECT_TRUE(Cpp::LoadDispatchAPI(TestUtils::GetCppInterOpLibPath().c_str()));
+}
+
 TEST(DispatchTest, LoadUnloadCycle) {
   std::string libPath = TestUtils::GetCppInterOpLibPath();
   ASSERT_FALSE(libPath.empty())

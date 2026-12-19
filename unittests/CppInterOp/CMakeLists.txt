@@ -195,6 +195,14 @@ if(NOT EMSCRIPTEN AND BUILD_SHARED_LIBS)
   target_include_directories(DispatchTests PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR} ${GTEST_INCLUDE_DIR})
   target_link_libraries(DispatchTests PRIVATE ${gtest_libs} ${link_pthreads_lib})
+  # A library with another dispatch ABI version, which LoadDispatchAPI refuses.
+  add_library(DispatchFakeLib SHARED EXCLUDE_FROM_ALL DispatchFakeLib.cpp)
+  set_output_directory(DispatchFakeLib
+    BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>/
+    LIBRARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>/)
+  add_dependencies(DispatchTests DispatchFakeLib)
+  target_compile_definitions(DispatchTests PRIVATE
+    DISPATCH_FAKE_LIB="$<TARGET_FILE:DispatchFakeLib>")
   # Deliberately no target_link_libraries(... CppInterOp).
   # CMAKE_BINARY_DIR, not this directory: the shared library goes to the
   # top-level lib/.
