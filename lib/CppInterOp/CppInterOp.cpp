@@ -1684,6 +1684,9 @@ int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
   const auto* BD = unwrap<Decl>(base);
   if (!isa<CXXRecordDecl>(DD) || !isa<CXXRecordDecl>(BD))
     return INTEROP_RETURN(-1);
+  // The same class, possibly named by another of its declarations.
+  if (DD->getCanonicalDecl() == BD->getCanonicalDecl())
+    return INTEROP_RETURN(0);
   const auto* DCXXRD = cast<CXXRecordDecl>(DD);
   const auto* BCXXRD = cast<CXXRecordDecl>(BD);
   // GCC's -Wmaybe-uninitialized false-positives here only under ASan:
@@ -1697,12 +1700,17 @@ int64_t GetBaseClassOffset(ConstDeclRef derived, ConstDeclRef base,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
 #endif
-  CXXBasePaths Paths(/*FindAmbiguities=*/false, /*RecordPaths=*/true,
+  CXXBasePaths Paths(/*FindAmbiguities=*/true, /*RecordPaths=*/true,
                      /*DetectVirtual=*/false);
 #if defined(__GNUC__) && !defined(__clang__) && defined(__SANITIZE_ADDRESS__)
 #pragma GCC diagnostic pop
 #endif
-  DCXXRD->isDerivedFrom(BCXXRD, Paths);
+  // There is no offset of a class that is not a base, nor of a base that
+  // occurs more than once, as in a diamond without virtual inheritance.
+  if (!DCXXRD->isDerivedFrom(BCXXRD, Paths) ||
+      Paths.isAmbiguous(
+          ASTContext::getCanonicalType(compat::GetTypeFromDecl(BCXXRD))))
+    return INTEROP_RETURN(-1);
 
   // FIXME: We might want to cache these requests as they seem expensive.
   return INTEROP_RETURN(ComputeBaseOffset(getSema().getASTContext(), DCXXRD,
