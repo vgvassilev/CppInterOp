@@ -1175,6 +1175,7 @@ value stored in the variable. Returns 0 if the offset is not fixed by
     Arg<"ConstDeclRef", "var">,
     Arg<"ConstDeclRef", "parent", "nullptr">
   ];
+  let Hot = true;
   let Class = ASTMutation;
 }
 

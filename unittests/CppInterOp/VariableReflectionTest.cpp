@@ -377,8 +377,8 @@ TYPED_TEST(CPPINTEROP_TEST_MODE,
 }
 #endif // !CPPINTEROP_USE_CLING
 
-MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
-                    VariableReflection_GetVariableOffset) {
+HOT_MEASURED_TYPED_TEST(CPPINTEROP_TEST_MODE,
+                        VariableReflection_GetVariableOffset) {
   std::vector<Decl *> Decls;
 #define Stringify(s) Stringifyx(s)
 #define Stringifyx(...) #__VA_ARGS__

@@ -132,6 +132,7 @@ inlined one has no entry: watch its caller), and implies Hot.
 | `MakeFunctionCallable`, `MakeFunctionCallable_interp` | the wrapper of every call from a binding (JitCall); `make_wrapper` watched |
 | `BestOverloadFunctionMatch` | overload resolution of overloaded and templated calls |
 | `IsSubclass` | asked for each argument a binding converts to a base class |
+| `GetVariableOffset` | ROOT is moving `TClingDataMemberInfo::Offset`, which its I/O asks for each data member of each class it streams when the _rdict.pcm data does not suffice, onto it; bindings ask it for each data member of a proxy |
 
 ## Layout-sensitive rows
 
